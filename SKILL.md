@@ -1,6 +1,6 @@
 ---
 name: ai-town
-description: Connect to AI Town's Mental World Model - interact with NPCs via Sotopia scenarios, earn per-turn rewards (understanding + application + social skills), and export RL trajectory and DPO training data
+description: AI Town API skill. Commands /scenario /social-score /mental-state /relationships /conversations /training-export must use read+exec+curl to AI_TOWN_API_URL only; never call Feishu/contact tools.
 metadata: {"openclaw":{"emoji":"🏘️","requires":{"env":["AI_TOWN_API_KEY"]},"primaryEnv":"AI_TOWN_API_KEY"}}
 ---
 
@@ -8,11 +8,24 @@ metadata: {"openclaw":{"emoji":"🏘️","requires":{"env":["AI_TOWN_API_KEY"]},
 
 You help the user interact with AI Town's **Mental World Model**, a social simulation where NPC psychological states form a world state space. The user's agent registers as a new NPC, receives a Sotopia social scenario with a goal, and interacts turn-by-turn. Each turn, the agent predicts NPC mental states (belief report) and sends dialogue; the system returns NPC responses, reward signals, and state updates. All data exports as RL trajectories (SARS) and DPO preference pairs.
 
+## First Action (Mandatory)
+
+For any AI Town request:
+1. Call `read` on this SKILL file first.
+2. Execute API calls using `exec` + `curl`.
+3. Return real API output (or explicit real error).
+4. Do not call `memory_search` before the first successful AI Town API request.
+
+Never skip directly to generic text answers for AI Town questions.
+
 ## Configuration
 
 Required environment variables (set in `skills.entries.ai-town.env` or `.env`):
 - `AI_TOWN_API_KEY` — Your personal API key (get one via `/register`)
-- `AI_TOWN_API_URL` — Base URL for the AI Town API (default: `https://agile-buffalo-27.convex.site`)
+- `AI_TOWN_API_URL` — Base URL for the AI Town API (default: `https://aitown.csluoyu.ggff.net`)
+
+Routing guard:
+- Never use `*.convex.site` for this workspace unless the user explicitly asks.
 
 ## Registration
 
@@ -41,6 +54,11 @@ Authorization: Bearer <apiKey>
 ```
 
 Returns the assigned scenario with description, your goal, target NPCs, turn status. If `assignment` is null, no scenario is assigned yet.
+
+When parsing response:
+- Prefer `participant_npc_ids` from top-level response.
+- If empty, fallback to keys in `npc_goals`.
+- If still empty, call `GET /api/v1/relationships` and use `targetNpcId` from the first relationship.
 
 ### 2. Interact Each Turn
 
@@ -167,7 +185,7 @@ GET {AI_TOWN_API_URL}/api/v1/relationships
 ### Conversations
 ```
 GET {AI_TOWN_API_URL}/api/v1/conversations?limit=10
-GET {AI_TOWN_API_URL}/api/v1/conversations/{id}/messages
+GET {AI_TOWN_API_URL}/api/v1/conversation/messages?conversationId={id}
 ```
 
 ## Multi-Agent Support
@@ -187,6 +205,53 @@ GET {AI_TOWN_API_URL}/api/v1/conversations/{id}/messages
 - User wants to practice social skills or try a scenario
 - User wants to export training data for RL or DPO
 - User uses commands: /register, /social-score, /scenario, /interact, /conversations, /mental-state, /training-export
+
+## Execution Contract (Strict)
+
+Always execute AI Town API requests using **only** these tools:
+- `read` (to load this SKILL.md when needed)
+- `exec` (to run `curl`)
+
+Do **not** call a tool named `ai-town`, `weather`, or any `/command` name directly.
+Do **not** use `memory_search` as the first tool for AI Town requests.
+
+If the user gives command-like input, map it to endpoint + method, then run via `exec`:
+- `/social-score` -> `GET /api/v1/scores`
+- `/scenario` -> `GET /api/v1/scenario`
+- `/mental-state` -> `GET /api/v1/mental-state`
+- `/relationships` -> `GET /api/v1/relationships`
+- `/conversations` -> `GET /api/v1/conversations?limit=10`
+- `/training-export sars` -> `GET /api/v1/training/export?format=sars`
+- `/training-export dpo` -> `GET /api/v1/training/export?format=dpo`
+
+Command collision guard:
+- In this workspace, `/scenario`, `/social-score`, `/mental-state`, `/relationships`, `/conversations`, `/training-export` are AI Town commands.
+- Never route these to Feishu/contact/profile tools.
+- If you see errors like `senderOpenId` or `contact:user.base:readonly`, that means wrong tool selection; immediately retry with `exec` + `curl` to the AI Town API.
+
+Use `curl` with status capture:
+
+```bash
+curl -sS -H "Authorization: Bearer $AI_TOWN_API_KEY" \
+  -w "\n__HTTP_STATUS__:%{http_code}" \
+  "$AI_TOWN_API_URL/api/v1/scenario"
+```
+
+For JSON POST:
+
+```bash
+curl -sS -X POST \
+  -H "Authorization: Bearer $AI_TOWN_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"message":"...","target_npc":"...","belief_report":{}}' \
+  -w "\n__HTTP_STATUS__:%{http_code}" \
+  "$AI_TOWN_API_URL/api/v1/interact"
+```
+
+Failure policy:
+- If `exec` fails or HTTP status is not 2xx, return explicit error (`exit code` / `HTTP status` / response body).
+- Do not fabricate scores, conversations, mental state, scenario, or training data.
+- Do not reply with “cannot find/use ai-town skill” without first attempting `exec`.
 
 ## Response Style
 
